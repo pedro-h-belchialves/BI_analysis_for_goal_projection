@@ -1,146 +1,195 @@
+import os
+from typing import List, Tuple
+
 import mysql.connector
 import matplotlib.pyplot as plt
 from dotenv import load_dotenv
-import os
 
 
-load_dotenv()
 
-db_host = os.getenv("DB_HOST")
-db_user = os.getenv("DB_USER")
-db_password = os.getenv("DB_PASSWORD")
-db_database = os.getenv("DB_DATABASE")
-db_port = os.getenv("DB_PORT")
+# CONFIG
 
-DB_CONFIG = {
-    "host": db_host,
-    "user": db_user,
-    "password": db_password,
-    "database": db_database,
-    "port": int(db_port)
-}
+def load_database_config() -> dict:
+    load_dotenv()
+
+    return {
+        "host": os.getenv("DB_HOST"),
+        "user": os.getenv("DB_USER"),
+        "password": os.getenv("DB_PASSWORD"),
+        "database": os.getenv("DB_DATABASE"),
+        "port": int(os.getenv("DB_PORT")),
+    }
 
 
-print("Conectando ao banco...")
+def get_connection(config: dict):
+    print("Conectando ao banco...")
+    return mysql.connector.connect(**config)
 
-conn = mysql.connector.connect(**DB_CONFIG)
 
-cursor = conn.cursor(dictionary=True)
 
-query = """
-WITH clinic_months AS (
-    SELECT 
-        company_id,
-        month,
-        SUM(goal_achieved) AS total_mes
-    FROM goals
-    WHERE goal_achieved IS NOT NULL
-      AND goal_achieved >= 100
-      AND year <= 2025
-    GROUP BY company_id, month
-),
+# QUERY - DB
 
-clinic_average AS (
+def fetch_seasonality_data(conn) -> List[Tuple[int, float]]:
+    query = """
+    WITH clinic_months AS (
+        SELECT 
+            company_id,
+            month,
+            SUM(goal_achieved) AS total_mes
+        FROM goals
+        WHERE goal_achieved IS NOT NULL
+          AND goal_achieved >= 100
+          AND year <= 2025
+        GROUP BY company_id, month
+    ),
+
+    clinic_average AS (
+        SELECT
+            company_id,
+            AVG(total_mes) AS media_anual
+        FROM clinic_months
+        GROUP BY company_id
+    )
+
     SELECT
-        company_id,
-        AVG(total_mes) AS media_anual
-    FROM clinic_months
-    GROUP BY company_id
-)
+        cm.month,
+        AVG(cm.total_mes / ca.media_anual) AS indice_sazonal,
+        SUM(cm.total_mes) as total_ano
+    FROM clinic_months cm
+    JOIN clinic_average ca 
+        ON cm.company_id = ca.company_id
+    GROUP BY cm.month
+    ORDER BY cm.month;
+    """
 
-SELECT
-    cm.month,
-    AVG(cm.total_mes / ca.media_anual) AS indice_sazonal,
-    SUM(cm.total_mes) as total_ano
-FROM clinic_months cm
-JOIN clinic_average ca 
-    ON cm.company_id = ca.company_id
-GROUP BY cm.month
-ORDER BY cm.month;
+    cursor = conn.cursor(dictionary=True)
+    cursor.execute(query)
+    results = cursor.fetchall()
 
-"""
-cursor.execute(query)
-results = cursor.fetchall()
-
-months = []
-
-for row in results:
-    month = row["month"]
-    indice = float(row["indice_sazonal"])
-    months.append((month, indice))
-
-for month, indice in months:
-    increase_rate = 0.2765 + (30 / 12)
-
-meses = [ m[0] for m in months]
-indices = [ m[1] *   increase_rate for m in months ]
+    return [(row["month"], float(row["indice_sazonal"])) for row in results]
 
 
-## TESTE COM VALORES
-income_value = 100000
-result = income_value * 1.30
 
-valor_projetado_sazional = []
+# RULES
 
-
-for i in range(12):
-    increase = (indices[i] / 10) / 3
-    valor_projetado_sazional.append(((result * increase) )  )
-    print( f" Mês {meses[i]} com {increase:.2f}%: {(valor_projetado_sazional[i]):.2f}")
-
-maturidade = []
-maturidade_inicial = 0.75
-
-for i in range(12):
-    maturidade.append(maturidade_inicial)
-    if maturidade_inicial >= 1:
-        maturidade_inicial = 1
-    else:
-        maturidade_inicial += 0.05
-
-print("Maturidade: ", maturidade)
-pesos = []
-
-for i in range(12):
-    peso = indices[i] * maturidade[i]
-    pesos.append(peso)
-    print(f"Mês {meses[i]}: {peso}")
-
-soma_pesos = sum(pesos)
-
-print("Soma dos pesos: ", soma_pesos)
-
-pesos_normalizados = [(p * 12) / soma_pesos for p in pesos]
-
-print("Pesos normalizados: ", pesos_normalizados)
-
-valor_projetado_mensal = []
-
-base_mensal = result / 12
-
-for i in range(12):
-    valor = base_mensal * pesos_normalizados[i]
-    valor_projetado_mensal.append(valor)
-
-print("Esperado:", result)
-print("Total:", sum(valor_projetado_mensal))
+def calculate_increase_rate() -> float:
+    return 0.2765 + (30 / 12)
 
 
-plt.figure(figsize=(12, 6))
+def project_seasonal_values(
+    months: List[int],
+    indices: List[float],
+    total_projected: float
+) -> List[float]:
 
-# indices sazonais e maturidade do cliente - dados brutos 
-# plt.plot(meses, indices)
-# plt.plot(meses, maturidade)
+    projected = []
 
-# pesos e pesos normalizados -> maturidade + sazonalidade
-# plt.plot(meses, pesos)
-# plt.plot(meses, pesos_normalizados)
+    for i in range(12):
+        increase = (indices[i] / 10) / 3
+        value = total_projected * increase
+        projected.append(value)
+        print(f"Mês {months[i]} com {increase:.2f}%: {value:.2f}")
 
-# simulação com o crescimento de 30% tendo 100000 como base
-plt.plot(meses, valor_projetado_mensal)
-plt.plot(meses, valor_projetado_sazional)
-plt.xlabel("Mês")
-plt.ylabel("Índice Sazonal de 2025")
-plt.title("Sazonalidade em 2025")
-plt.show()
+    return projected
 
+
+def calculate_maturity_curve(initial: float = 0.75) -> List[float]:
+    maturity = []
+    current = initial
+
+    for _ in range(12):
+        maturity.append(current)
+        current = min(1, current + 0.05)
+
+    print("Maturidade:", maturity)
+    return maturity
+
+
+def normalize_weights(indices: List[float], maturity: List[float]) -> List[float]:
+    weights = []
+
+    for i in range(12):
+        weight = indices[i] * maturity[i]
+        weights.append(weight)
+
+    total_weight = sum(weights)
+    print("Soma dos pesos:", total_weight)
+
+    normalized = [(w * 12) / total_weight for w in weights]
+    print("Pesos normalizados:", normalized)
+
+    return normalized
+
+
+def project_monthly_values(
+    total_projected: float,
+    normalized_weights: List[float]
+) -> List[float]:
+
+    base_monthly = total_projected / 12
+    monthly_projection = []
+
+    for weight in normalized_weights:
+        monthly_projection.append(base_monthly * weight)
+
+    return monthly_projection
+
+
+
+# CREATE GRAPHS
+
+def plot_results(
+    months: List[int],
+    projection_weighted: List[float],
+    projection_raw: List[float]
+):
+    plt.figure(figsize=(12, 6))
+
+    plt.plot(months, projection_weighted)
+    plt.plot(months, projection_raw)
+
+    plt.xlabel("Mês")
+    plt.ylabel("Índice Sazonal de 2025")
+    plt.title("Sazonalidade em 2025")
+    plt.show()
+
+
+# MAIN
+
+def main():
+    config = load_database_config()
+    conn = get_connection(config)
+
+    seasonality_data = fetch_seasonality_data(conn)
+
+    months = [m[0] for m in seasonality_data]
+    indices = [m[1] for m in seasonality_data]
+
+    increase_rate = calculate_increase_rate()
+    adjusted_indices = [i * increase_rate for i in indices]
+
+    base_income = 100000
+    total_projected = base_income * 1.30
+
+    raw_projection = project_seasonal_values(
+        months,
+        adjusted_indices,
+        total_projected
+    )
+
+    maturity = calculate_maturity_curve()
+    normalized_weights = normalize_weights(adjusted_indices, maturity)
+
+    monthly_projection = project_monthly_values(
+        total_projected,
+        normalized_weights
+    )
+
+    print("Esperado:", total_projected)
+    print("Total:", sum(monthly_projection))
+
+    plot_results(months, monthly_projection, raw_projection)
+
+
+if __name__ == "__main__":
+    main()
